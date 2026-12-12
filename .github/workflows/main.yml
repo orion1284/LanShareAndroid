@@ -38,15 +38,7 @@ jobs:
             --auto-add-overlay \
             build_out/res/*.flat
 
-          KOTLINC=$(command -v kotlinc || find / -name kotlinc -type f 2>/dev/null | head -n 1)
-          if [ -n "$KOTLINC" ]; then
-            "$KOTLINC" \
-              -cp "$AJAR" \
-              -d build_out/classes \
-              $(find app/src/main/java build_out/src -name '*.kt' -o -name '*.java')
-          else
-            javac -encoding UTF-8 -cp "$AJAR" -d build_out/classes $(find build_out/src -name '*.java')
-          fi
+          javac -encoding UTF-8 -cp "$AJAR" -d build_out/classes $(find app/src/main/java build_out/src -name '*.java')
 
           "$BT/d8" --lib "$AJAR" --output build_out/dex $(find build_out/classes -name '*.class')
           cp build_out/dex/classes.dex build_out/
