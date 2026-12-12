@@ -44,8 +44,8 @@ jobs:
           cp build_out/dex/classes.dex build_out/
           (cd build_out && zip -q app-unsigned.apk classes.dex)
 
-          KS="$ANDROID_HOME/emulator/resources/debug.keystore"
-          [ -f "$KS" ] || keytool -genkeypair -v -keystore "$KS" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          KS="build_out/debug.keystore"
+          keytool -genkeypair -v -keystore "$KS" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out build_out/app-debug.apk build_out/app-unsigned.apk
 
       - name: Upload APK artifact
