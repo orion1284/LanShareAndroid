@@ -540,12 +540,13 @@ public class MainActivity extends Activity {
                 decodedName = "received_" + System.currentTimeMillis();
             }
 
+            final String incomingName = decodedName;
             runOnUiThread(() -> {
                 statusText.setTextColor(Color.parseColor("#FFA726"));
-                statusText.setText("Приём файла: " + decodedName + "...");
+                statusText.setText("Приём файла: " + incomingName + "...");
             });
 
-            File saved = saveIncomingFile(decodedName, input, contentLength, chunked);
+            File saved = saveIncomingFile(incomingName, input, contentLength, chunked);
             sendHttpResponse(sock.getOutputStream(), 200, "OK");
 
             final String savedPath = saved.getAbsolutePath();
