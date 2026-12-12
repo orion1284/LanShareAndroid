@@ -10,7 +10,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - uses: actions/checkout@v4
 
@@ -20,14 +19,45 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Accept SDK licenses and build APK
+      - name: Build APK with Android SDK tools
         run: |
-          yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          gradle wrapper --gradle-version 8.5
-          ./gradlew assembleDebug --stacktrace
+          set -e
+          BUILD_TOOLS=$(ls -1 $ANDROID_HOME/build-tools | sort -V | tail -n 1)
+          PLATFORM=$(ls -1 $ANDROID_HOME/platforms | grep -E '^android-[0-9]+$' | sort -V | tail -n 1)
+          BT="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          AJAR="$ANDROID_HOME/platforms/$PLATFORM/android.jar"
+
+          rm -rf build_out && mkdir -p build_out/res build_out/classes build_out/dex
+
+          "$BT/aapt2" compile --dir app/src/main/res -o build_out/res/
+          "$BT/aapt2" link \
+            -o build_out/app-unsigned.apk \
+            -I "$AJAR" \
+            --manifest app/src/main/AndroidManifest.xml \
+            --java build_out/src \
+            --auto-add-overlay \
+            build_out/res/*.flat
+
+          KOTLINC=$(command -v kotlinc || find / -name kotlinc -type f 2>/dev/null | head -n 1)
+          if [ -n "$KOTLINC" ]; then
+            "$KOTLINC" \
+              -cp "$AJAR" \
+              -d build_out/classes \
+              $(find app/src/main/java build_out/src -name '*.kt' -o -name '*.java')
+          else
+            javac -encoding UTF-8 -cp "$AJAR" -d build_out/classes $(find build_out/src -name '*.java')
+          fi
+
+          "$BT/d8" --lib "$AJAR" --output build_out/dex $(find build_out/classes -name '*.class')
+          cp build_out/dex/classes.dex build_out/
+          (cd build_out && zip -q app-unsigned.apk classes.dex)
+
+          KS="$ANDROID_HOME/emulator/resources/debug.keystore"
+          [ -f "$KS" ] || keytool -genkeypair -v -keystore "$KS" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out build_out/app-debug.apk build_out/app-unsigned.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: LanShare-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: build_out/app-debug.apk
