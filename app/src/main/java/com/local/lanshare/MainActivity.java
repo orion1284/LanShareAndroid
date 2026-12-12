@@ -1,7 +1,6 @@
 package com.local.lanshare;
 
 import android.app.Activity;
-import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
@@ -11,7 +10,6 @@ import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
-import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.ViewGroup;
@@ -22,6 +20,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -29,6 +29,8 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
@@ -38,6 +40,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -84,6 +87,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        requestStoragePermissionsIfNeeded();
         acquireMulticastLock();
         buildUI();
         handleIncomingIntent(getIntent());
@@ -92,6 +96,15 @@ public class MainActivity extends Activity {
         startUdpBroadcaster();
         startUdpListener();
         startPeerCleanup();
+    }
+
+    private void requestStoragePermissionsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            requestPermissions(new String[]{
+                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    android.Manifest.permission.READ_EXTERNAL_STORAGE
+            }, 201);
+        }
     }
 
     @Override
@@ -103,11 +116,14 @@ public class MainActivity extends Activity {
     }
 
     private void acquireMulticastLock() {
-        WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        if (wifi != null) {
-            multicastLock = wifi.createMulticastLock("lanshare_lock");
-            multicastLock.setReferenceCounted(true);
-            multicastLock.acquire();
+        try {
+            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi != null) {
+                multicastLock = wifi.createMulticastLock("lanshare_lock");
+                multicastLock.setReferenceCounted(true);
+                multicastLock.acquire();
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -328,17 +344,38 @@ public class MainActivity extends Activity {
         });
     }
 
+    private List<InetAddress> getBroadcastAddresses() {
+        List<InetAddress> targets = new ArrayList<>();
+        try {
+            targets.add(InetAddress.getByName("255.255.255.255"));
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface iface = ifaces.nextElement();
+                if (!iface.isUp() || iface.isLoopback()) continue;
+                for (InterfaceAddress ia : iface.getInterfaceAddresses()) {
+                    InetAddress bcast = ia.getBroadcast();
+                    if (bcast != null && !targets.contains(bcast)) {
+                        targets.add(bcast);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return targets;
+    }
+
     private void startUdpBroadcaster() {
         executor.execute(() -> {
             try (DatagramSocket socket = new DatagramSocket()) {
                 socket.setBroadcast(true);
                 byte[] msg = (MAGIC_HEADER + "|" + selfId + "|" + devName + "|" + HTTP_PORT)
                         .getBytes(StandardCharsets.UTF_8);
-                InetAddress target = InetAddress.getByName("255.255.255.255");
                 while (running) {
-                    try {
-                        socket.send(new DatagramPacket(msg, msg.length, target, UDP_PORT));
-                    } catch (Exception ignored) {
+                    for (InetAddress target : getBroadcastAddresses()) {
+                        try {
+                            socket.send(new DatagramPacket(msg, msg.length, target, UDP_PORT));
+                        } catch (Exception ignored) {
+                        }
                     }
                     Thread.sleep(2000);
                 }
@@ -349,8 +386,10 @@ public class MainActivity extends Activity {
 
     private void startUdpListener() {
         executor.execute(() -> {
-            try (DatagramSocket socket = new DatagramSocket(UDP_PORT)) {
+            try (DatagramSocket socket = new DatagramSocket(null)) {
+                socket.setReuseAddress(true);
                 socket.setBroadcast(true);
+                socket.bind(new java.net.InetSocketAddress(UDP_PORT));
                 byte[] buf = new byte[1024];
                 while (running) {
                     try {
@@ -387,7 +426,7 @@ public class MainActivity extends Activity {
                     Thread.sleep(3000);
                     long now = System.currentTimeMillis();
                     int before = peers.size();
-                    peers.entrySet().removeIf(entry -> now - entry.getValue().lastSeen > 6000);
+                    peers.entrySet().removeIf(entry -> now - entry.getValue().lastSeen > 8000);
                     if (peers.size() != before) {
                         refreshPeersUI();
                     }
@@ -438,6 +477,9 @@ public class MainActivity extends Activity {
             if (slash >= 0) {
                 decodedName = decodedName.substring(slash + 1);
             }
+            if (decodedName.trim().isEmpty()) {
+                decodedName = "received_" + System.currentTimeMillis();
+            }
 
             saveIncomingFile(decodedName, input);
             sendHttpResponse(sock.getOutputStream(), 200, "OK");
@@ -445,24 +487,30 @@ public class MainActivity extends Activity {
             final String savedName = decodedName;
             runOnUiThread(() -> {
                 statusText.setTextColor(Color.parseColor("#4CAF50"));
-                statusText.setText("Получен файл: " + savedName + " (в Загрузках)");
+                statusText.setText("Получен файл: " + savedName + " (в Загрузках/LanShare)");
             });
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            final String errMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            runOnUiThread(() -> {
+                statusText.setTextColor(Color.parseColor("#EF5350"));
+                statusText.setText("Ошибка приёма: " + errMsg);
+            });
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void saveIncomingFile(String fileName, InputStream bodyStream) throws IOException {
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/LanShare");
+        File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File targetDir = new File(downloadsDir, "LanShare");
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            targetDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
         }
-        Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-        if (uri == null) return;
-        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-            if (out != null) {
-                copyStream(bodyStream, out);
-            }
+        if (targetDir == null) {
+            throw new IOException("Не удалось открыть папку для сохранения");
+        }
+        File outFile = new File(targetDir, fileName);
+        try (OutputStream out = new FileOutputStream(outFile)) {
+            copyStream(bodyStream, out);
         }
     }
 
